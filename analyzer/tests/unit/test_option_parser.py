@@ -666,3 +666,61 @@ class OptionParserTest(unittest.TestCase):
 
             res = log_parser.parse_options(action, info_file_tmp.name)
             self.assertEqual(res.compiler_includes, ['/FAKE_INCLUDE_DIR'])
+
+    def test_clang_serialize_diagnostics_does_not_take_source(self):
+        """
+        --serialize-diagnostics must be dropped together with its file.
+
+        Otherwise the source path is appended after the bare flag and Clang
+        truncates that source while writing diagnostics.
+        """
+        action = {
+            'file': '/tmp/proj/SetText.cpp',
+            'command':
+                'clang++ -std=c++17 '
+                '--serialize-diagnostics /tmp/build/SetText.dia '
+                '-DFOO=1 -c /tmp/proj/SetText.cpp -o /tmp/build/SetText.o',
+            'directory': '/tmp/proj'}
+
+        res = log_parser.parse_options(action)
+
+        self.assertEqual(['-std=c++17', '-DFOO=1'], res.analyzer_options)
+        self.assertNotIn('/tmp/build/SetText.dia', res.analyzer_options)
+        self.assertEqual('/tmp/proj/SetText.cpp', res.source)
+        self.assertEqual(BuildAction.COMPILE, res.action_type)
+
+    def test_clang_serialize_diagnostics_other_spellings(self):
+        """Attached and single-dash forms are dropped. Later flags stay."""
+        commands = [
+            'clang++ -c --serialize-diagnostics=/tmp/a.dia -DFOO=1 main.cpp',
+            'clang++ -c -serialize-diagnostics /tmp/a.dia -DFOO=1 main.cpp',
+            'clang++ -c -serialize-diagnostics=/tmp/a.dia -DFOO=1 main.cpp',
+        ]
+        for command in commands:
+            res = log_parser.parse_options({
+                'file': 'main.cpp',
+                'command': command,
+                'directory': '/tmp'})
+            self.assertEqual(['-DFOO=1'], res.analyzer_options, command)
+            self.assertEqual('/tmp/main.cpp', res.source)
+            self.assertEqual(BuildAction.COMPILE, res.action_type)
+
+    def test_gcc_serialize_diagnostics_keeps_following_flag(self):
+        """
+        The diagnostics file is not a source, and an attached path must not
+        swallow the next compiler flag.
+        """
+        commands = [
+            'g++ -c --serialize-diagnostics /tmp/a.dia -DFOO=1 main.cpp',
+            'g++ -c --serialize-diagnostics=/tmp/a.dia -DFOO=1 main.cpp',
+            'g++ -c -serialize-diagnostics /tmp/a.dia -DFOO=1 main.cpp',
+            'g++ -c -serialize-diagnostics=/tmp/a.dia -DFOO=1 main.cpp',
+        ]
+        for command in commands:
+            res = log_parser.parse_options({
+                'file': 'main.cpp',
+                'command': command,
+                'directory': '/tmp'})
+            self.assertEqual(['-DFOO=1'], res.analyzer_options, command)
+            self.assertEqual('/tmp/main.cpp', res.source)
+            self.assertEqual(BuildAction.COMPILE, res.action_type)

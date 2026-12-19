@@ -212,7 +212,6 @@ IGNORED_PARAM_OPTIONS = {
     re.compile('-sectorder'): 3,
     re.compile('--param$'): 1,
     re.compile('-u$'): 1,
-    re.compile('--serialize-diagnostics'): 1,
     re.compile('-framework'): 1,
     # Darwin linker can be given a file with lists the sources for linking.
     re.compile('-filelist'): 1
@@ -958,12 +957,36 @@ def __replace(flag_iterator, details):
     return bool(value)
 
 
+def __skip_serialize_diagnostics(flag_iterator):
+    """
+    Drop Clang's serialized-diagnostics flag and, when separate, its file.
+
+    ``--serialize-diagnostics <file>`` writes a binary diagnostics file.
+    On the Clang flag path a following path does not start with '-', so it
+    is discarded and the real source is appended after the bare flag. Clang
+    then opens the source path as that output and truncates the file.
+    """
+    item = flag_iterator.item
+    if item in ('--serialize-diagnostics', '-serialize-diagnostics'):
+        next(flag_iterator)
+        return True
+
+    attached = ('--serialize-diagnostics=', '-serialize-diagnostics=')
+    if item.startswith(attached):
+        return True
+
+    return False
+
+
 def __skip_clang(flag_iterator, _):
     """
     This function skips the flag pointed by the given flag_iterator with its
     parameters if any.
     """
     if IGNORED_OPTIONS_CLANG.match(flag_iterator.item):
+        return True
+
+    if __skip_serialize_diagnostics(flag_iterator):
         return True
 
     return False
@@ -975,6 +998,9 @@ def __skip_gcc(flag_iterator, _):
     parameters if any.
     """
     if IGNORED_OPTIONS_GCC.match(flag_iterator.item):
+        return True
+
+    if __skip_serialize_diagnostics(flag_iterator):
         return True
 
     for pattern, arg_num in IGNORED_PARAM_OPTIONS.items():
