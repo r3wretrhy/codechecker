@@ -11,7 +11,9 @@ Test the parsing of the sarif files.
 """
 
 
+import json
 import os
+import tempfile
 import unittest
 
 from codechecker_report_converter.report import BugPathEvent, File, Report, \
@@ -65,3 +67,44 @@ class SarifParserTestCase(unittest.TestCase):
             result['codeFlows'][0]['threadFlows'][0]['locations'][0]
             ['location']['physicalLocation']['artifactLocation']['uri'],
             'file://src/util.c')
+
+    def test_chained_original_uri_base_ids(self):
+        """Resolve nested originalUriBaseIds chained via uriBaseId."""
+        sample = {
+            "version": "2.1.0",
+            "runs": [{
+                "tool": {
+                    "driver": {
+                        "name": "clang",
+                        "rules": [{"id": "core.DivideZero"}]
+                    }
+                },
+                "originalUriBaseIds": {
+                    "PROJECTROOT": {"uri": "file:///home/user/project/"},
+                    "SRCROOT": {"uri": "src/", "uriBaseId": "PROJECTROOT"}
+                },
+                "results": [{
+                    "ruleId": "core.DivideZero",
+                    "message": {"text": "divide by zero"},
+                    "locations": [{
+                        "physicalLocation": {
+                            "artifactLocation": {
+                                "uri": "main.c",
+                                "uriBaseId": "SRCROOT"
+                            },
+                            "region": {"startLine": 10, "startColumn": 5}
+                        }
+                    }]
+                }]
+            }]
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            sarif_file = os.path.join(tmp_dir, "chained.sarif")
+            with open(sarif_file, "w", encoding="utf-8") as f:
+                json.dump(sample, f)
+
+            reports = sarif.Parser().get_reports(sarif_file)
+            self.assertEqual(len(reports), 1)
+            self.assertEqual(
+                reports[0].file.original_path,
+                "/home/user/project/src/main.c")
