@@ -34,6 +34,7 @@ from . import gcc_toolchain
 from .analyzers import analyzer_types
 from .analyzers.clangsa.analyzer import ClangSA
 from .analyzers.config_handler import CheckerState
+from .util import analyzer_action_hash
 from tu_collector import tu_collector
 
 LOG = get_logger('analyzer')
@@ -59,7 +60,108 @@ def print_analyzer_statistic_summary(metadata_analyzers, status, msg=None):
             LOG.info("  %s: %s", analyzer_type, res)
 
 
-def worker_result_handler(results, metadata_tool, output_path):
+def _hash_plist_tail(tail):
+    """Return True when tail is a 32-digit action hash and .plist."""
+    suffix = '.plist'
+    if not tail.endswith(suffix):
+        return False
+    digest = tail[:-len(suffix)]
+    if len(digest) != 32:
+        return False
+    return all(char in '0123456789abcdef' for char in digest)
+
+
+def _analyzer_in_plist_name(plist_path):
+    """Return the analyzer name encoded in a result plist file name."""
+    name = os.path.basename(plist_path)
+    analyzers = sorted(
+        analyzer_types.supported_analyzers, key=len, reverse=True)
+    for analyzer in analyzers:
+        marker = '_' + analyzer + '_'
+        index = name.rfind(marker)
+        if index == -1:
+            continue
+        tail = name[index + len(marker):]
+        if _hash_plist_tail(tail):
+            return analyzer
+    return None
+
+
+def _plist_path_for_action(action, output_path):
+    """Return the plist path written for one build action."""
+    digest = analyzer_action_hash(
+        action.source, action.directory, action.original_command)
+    filename = '_'.join([
+        os.path.basename(action.source),
+        str(action.analyzer_type),
+        digest]) + '.plist'
+    return os.path.join(output_path, filename).replace('\\ ', ' ')
+
+
+def _source_key(path):
+    """Normalize a source path the way result metadata stores it."""
+    return os.path.normpath(path.replace('\\ ', ' '))
+
+
+def _delete_file(path):
+    """Remove path. A missing file is not an error."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        LOG.warning("Failed to remove outdated result file: %s", path)
+        return False
+    return True
+
+
+def remove_outdated_results(actions, metadata_tool, output_path):
+    """Remove plist results left by a compilation action that changed.
+
+    The plist file name includes a hash of the build command. Analysis then
+    writes a new plist and used to leave the previous file in the report
+    directory, so later parse and store steps kept both.
+    """
+    current = {}
+    for action in actions:
+        analyzer = str(action.analyzer_type)
+        if analyzer not in analyzer_types.supported_analyzers:
+            continue
+        source_key = _source_key(action.source)
+        plist_path = os.path.normpath(
+            _plist_path_for_action(action, output_path))
+        paths = current.setdefault((source_key, analyzer), set())
+        paths.add(plist_path)
+
+    if not current:
+        return
+
+    result_files = metadata_tool.get('result_source_files', {})
+    stale = []
+    for plist_path, source in result_files.items():
+        analyzer = _analyzer_in_plist_name(plist_path)
+        if analyzer is None:
+            continue
+        expected = current.get((_source_key(source), analyzer))
+        if expected is None:
+            continue
+        if os.path.normpath(plist_path) not in expected:
+            stale.append((plist_path, source))
+
+    for plist_path, source in stale:
+        LOG.info(
+            "Removing outdated plist '%s' for '%s' because the "
+            "compilation action changed.", plist_path, source)
+        if not _delete_file(plist_path):
+            continue
+        _delete_file(plist_path + '.err')
+        stem = os.path.splitext(os.path.basename(plist_path))[0]
+        fixit = os.path.join(output_path, 'fixit', stem + '.yaml')
+        _delete_file(fixit)
+        result_files.pop(plist_path, None)
+
+
+def worker_result_handler(results, metadata_tool, output_path, actions):
     """ Print the analysis summary. """
     skipped_num = 0
     reanalyzed_num = 0
@@ -113,6 +215,7 @@ def worker_result_handler(results, metadata_tool, output_path):
         metadata_tool['result_source_files'].pop(plist_file, None)
 
     metadata_tool['result_source_files'].update(source_map)
+    remove_outdated_results(actions, metadata_tool, output_path)
 
 
 # Progress reporting.
@@ -771,12 +874,15 @@ def start_workers(actions_map, actions, analyzer_config_map,
             #        map_async.
             #        Note that even deep-copying is known to be insufficient.
             timeout = 3155760 if sys.platform == 'win32' else 31557600
+
+            def _on_analysis_finished(results):
+                worker_result_handler(
+                    results, metadata_tool, output_path, actions)
+
             pool.map_async(check,
                            analyzed_actions,
                            1,
-                           callback=lambda results: worker_result_handler(
-                               results, metadata_tool, output_path)
-                           ).get(timeout)
+                           callback=_on_analysis_finished).get(timeout)
 
             pool.close()
         except Exception:
