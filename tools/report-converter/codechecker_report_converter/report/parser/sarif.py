@@ -248,8 +248,8 @@ class Parser(BaseParser):
             self.had_error = True
             return ""
 
-        if "uri_base_id" in original:
-            prefix = self._resolve_uri_base_id(original.get("uri_base_id"),
+        if "uriBaseId" in original:
+            prefix = self._resolve_uri_base_id(original.get("uriBaseId"),
                                                postfix)
             return prefix + abs_uri_prefix
         return abs_uri_prefix
